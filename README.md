@@ -7,11 +7,12 @@
 按顺序完成以下处理：
 
 1. **按需过滤要素** —— `properties.feature_type` 命中 `EXCLUDE_FEATURE_TYPES`（默认 `lane_centerline`）的 feature **默认移除**；`geometry.type` 为 `Point` 的 feature **默认保留**，需要移除时加 `--remove-points`（模块调用传 `removePoints: true`）
-2. **精简 properties** —— 每个 feature 的 `properties` 仅保留 `boundary_color`、`boundary_type`、`feature_type` 三个字段（源数据中不存在的字段不输出），其余丢弃；feature 级 `id` 的删除**仅在流式模式生效**，内存模式保留 `id`（见 `processGeoJSON` 中被注释的那行）
+2. **精简 properties** —— 每个 feature 的 `properties` **只保留 `KEEP_PROPERTIES` 中的字段**（当前为 `['boundary_type']`），其余全部丢弃；feature 级 `id` 的删除**仅在流式模式生效**，内存模式保留 `id`
 3. **坐标转换** —— WGS-84 → GCJ-02（火星坐标系，高德/腾讯地图使用），可通过 `--wgs84` 关闭
 4. **按几何类型排序** —— 面（Polygon/MultiPolygon）→ 线（LineString/MultiLineString）→ 其他，保证面渲染在底层
-5. **保留并重算顶层 bbox** —— 原始数据含 `bbox` 时按实际输出的要素重算（过滤点位、坐标转换后范围会变化）；原始数据没有 `bbox` 则输出也不新增
-6. **修正 crs 与 metadata** —— 输出 WMS 可解析的标准 `crs`，并同步 `metadata` 中的坐标系与要素数量
+5. **首个 feature 的 properties 按 `KEEP_PROPERTIES` 补齐** —— 已有字段取原值，缺失（无该字段、值为 `undefined` 或 `null`）填 `''`（见 `EMPTY_PROPERTY_VALUE`），其余 feature 不受影响；两种方式结果一致
+6. **保留并重算顶层 bbox** —— 原始数据含 `bbox` 时按实际输出的要素重算（过滤点位、坐标转换后范围会变化）；原始数据没有 `bbox` 则输出也不新增
+7. **修正 crs 与 metadata** —— 输出 WMS 可解析的标准 `crs`，并同步 `metadata` 中的坐标系与要素数量
 
 ## 环境要求
 
@@ -97,15 +98,19 @@ await processGeoJSON('input.geojson', 'output.geojson', {
 
 ## 输出说明
 
-输出的 feature 结构已精简为（`properties` 仅保留指定字段，源数据没有的字段不输出）：
+输出的 feature 结构（`properties` 只保留 `KEEP_PROPERTIES` 中的字段，第一个 feature 再补齐空值）：
+
+格式化输出使用 2 空格缩进，但**冒号后不加空格**（`"key":"value"`，不是 `"key": value`）；两种方式一致。
 
 ```json
 {
   "type": "Feature",
   "geometry": { "type": "Polygon", "coordinates": [...] },
-  "properties": { "feature_type": "lane" }
+  "properties": { "boundary_type": "" }
 }
 ```
+
+第一个 feature 的 `properties` 一定包含 `KEEP_PROPERTIES` 的全部字段：源数据有值就取原值，没有值就填 `''`。当前 `KEEP_PROPERTIES = ['boundary_type']`，而第一个 feature 自身没有该字段，所以输出为 `''`。其余 feature 同样包含这些字段，但缺失值由 `pickKeepProperties` 填的是 `null`——只有第一个 feature 会把 `null` 转成 `''`。
 
 顶层会补充：
 
@@ -121,7 +126,7 @@ await processGeoJSON('input.geojson', 'output.geojson', {
 
 ## 注意事项
 
-- **数据不可逆**：`properties` 仅保留 `boundary_color` / `boundary_type` / `feature_type` 三个字段（在 `processGeoJSON.js` 顶部的 `KEEP_PROPERTIES` 常量中维护），`id` 在流式模式下被删除，请保留原始文件。
+- **数据不可逆**：`properties` 只保留 `KEEP_PROPERTIES` 中的字段，其余丢弃；`id` 在流式模式下被删除；首个 feature 会被补入空字段（`EMPTY_PROPERTY_VALUE`，固定为 `''`）。请保留原始文件。
 - **feature_type 排除清单**：在 `EXCLUDE_FEATURE_TYPES` 常量中维护（默认 `['lane_centerline']`），命中的 feature 会被移除，`metadata.feature_count` 与 `bbox` 均按移除后的实际要素统计。
 - **不要重复转换**：对已转 GCJ-02 的文件再次运行默认模式会造成二次偏移，请加 `--wgs84`。
 - **WMS 无法表达 GCJ-02**：GeoServer 只认 EPSG 标准坐标系。声明 `EPSG:4326` 的 GCJ-02 数据叠加到**高德底图**时正好对齐；若叠加到 WGS-84 / 天地图 / OSM 底图会出现几百米偏移，此时应另出一份 `--wgs84` 数据。

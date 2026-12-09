@@ -26,6 +26,37 @@ function sortFeaturesByGeometry(features) {
     });
 }
 
+/**
+ * 格式化 JSON（2 空格缩进），冒号后不加空格：输出 "key":"value" 而非 "key": value
+ * 等价于 JSON.stringify(value, null, 2) 去掉冒号后的空格，但不会误改字符串内容
+ * @param {*} value   任意可序列化值
+ * @param {number} indent 当前缩进空格数
+ * @returns {string}
+ */
+function stringifyPretty(value, indent = 0) {
+    if (value === undefined || typeof value === 'function' || typeof value === 'symbol') return 'null';
+    if (value === null || typeof value !== 'object') return JSON.stringify(value);
+    if (typeof value.toJSON === 'function') return stringifyPretty(value.toJSON(), indent);
+
+    const pad = ' '.repeat(indent);
+    const innerPad = ' '.repeat(indent + 2);
+
+    if (Array.isArray(value)) {
+        if (value.length === 0) return '[]';
+        const items = value.map((item) => innerPad + stringifyPretty(item, indent + 2));
+        return '[\n' + items.join(',\n') + '\n' + pad + ']';
+    }
+
+    const keys = Object.keys(value).filter(
+        (key) => value[key] !== undefined && typeof value[key] !== 'function' && typeof value[key] !== 'symbol'
+    );
+    if (keys.length === 0) return '{}';
+    const items = keys.map(
+        (key) => innerPad + JSON.stringify(key) + ':' + stringifyPretty(value[key], indent + 2)
+    );
+    return '{\n' + items.join(',\n') + '\n' + pad + '}';
+}
+
 // ==================== bbox 计算 ====================
 
 /** 创建一个空的范围对象 */
@@ -108,7 +139,7 @@ function recomputeBbox(features, origBbox) {
 // ==================== properties 处理 ====================
 
 /** properties 中需要保留的字段，其余丢弃 */
-const KEEP_PROPERTIES = [];// 'boundary_type', 'feature_type'
+const KEEP_PROPERTIES = ['boundary_type'];// 'boundary_type', 'feature_type'
 
 /**
  * 从原 properties 中提取需要保留的字段
@@ -134,6 +165,34 @@ const EXCLUDE_FEATURE_TYPES = ['lane_centerline'];
 function isExcludedFeatureType(feature) {
     const type = feature && feature.properties && feature.properties.feature_type;
     return EXCLUDE_FEATURE_TYPES.includes(type);
+}
+
+// ==================== 首个 feature 的 properties 补齐 ====================
+
+/** 首个 feature 缺失字段的填充值 */
+const EMPTY_PROPERTY_VALUE = '';
+
+/**
+ * 按 KEEP_PROPERTIES 补齐首个 feature 的 properties：有原值取原值，缺失（undefined / null）填 ''
+ * @param {object} properties 待补齐的 properties 对象
+ */
+function fillKeepProperties(properties) {
+    if (!properties || typeof properties !== 'object') return;
+    for (const key of KEEP_PROPERTIES) {
+        if (properties[key] === undefined || properties[key] === null) {
+            properties[key] = EMPTY_PROPERTY_VALUE;
+        }
+    }
+}
+
+/** 内存模式：给第一个 feature 补齐全量 KEEP_PROPERTIES 字段 */
+function fillFirstFeatureProperties(features) {
+    if (!Array.isArray(features) || features.length === 0) return;
+    const first = features[0];
+    if (!first.properties || typeof first.properties !== 'object') {
+        first.properties = {};
+    }
+    fillKeepProperties(first.properties);
 }
 
 // 坐标系信息（WGS84 / EPSG:4326）
@@ -283,8 +342,9 @@ function convertGeometryToGcj02(geometry) {
  * 2. properties 仅保留 boundary_color、boundary_type、feature_type 字段，其余丢弃
  * 3. 坐标转换 WGS-84 -> GCJ-02（可用于高德地图，可通过 options.toGCJ02 关闭）
  * 4. 按几何类型排序（面→线→点）
- * 5. 若原始数据含顶层 bbox，则按实际输出的要素重算（过滤点位、坐标转换后范围会变化）
- * 6. 修正 crs（GCJ-02 / EPSG:4326）与 metadata（坐标系、要素数量）
+ * 5. 首个 feature 的 properties 按 KEEP_PROPERTIES 补齐（有原值取原值，缺失填 EMPTY_PROPERTY_VALUE）
+ * 6. 若原始数据含顶层 bbox，则按实际输出的要素重算（过滤点位、坐标转换后范围会变化）
+ * 7. 修正 crs（GCJ-02 / EPSG:4326）与 metadata（坐标系、要素数量）
  * @param {string} inputFile  输入 GeoJSON 文件路径
  * @param {string} outputFile 输出文件路径（若省略则打印到控制台）
  * @param {object} options    可选配置
@@ -354,6 +414,9 @@ async function processGeoJSON(inputFile, outputFile, options = { pretty: true, r
             throw new Error('输入的 GeoJSON 不是 FeatureCollection 或 Feature 类型');
         }
 
+        // 首个 feature 按 KEEP_PROPERTIES 补齐字段（有原值则保留）
+        fillFirstFeatureProperties(geoJson.type === 'FeatureCollection' ? geoJson.features : [geoJson]);
+
         // 6. 若原始数据含顶层 bbox，则按实际输出的要素重算
         if (Array.isArray(geoJson.bbox)) {
             const newBbox = recomputeBbox(
@@ -372,7 +435,7 @@ async function processGeoJSON(inputFile, outputFile, options = { pretty: true, r
         applyCoordMetadata(geoJson, featureCount, toGCJ02, crsMode);
 
         const jsonStr = pretty
-            ? JSON.stringify(geoJson, null, 2)
+            ? stringifyPretty(geoJson)
             : JSON.stringify(geoJson);
 
         if (outputFile) {
@@ -536,8 +599,9 @@ class FeatureCollectionScanner {
  * 2. properties 仅保留 boundary_color、boundary_type、feature_type，删除 feature 级 id；过滤 feature_type 命中 EXCLUDE_FEATURE_TYPES 的 feature（默认 lane_centerline），Point 默认不过滤
  * 3. 坐标转换 WGS-84 -> GCJ-02（可用于高德地图，可通过 options.toGCJ02 关闭）
  * 4. 借助临时桶文件按“面→线→其他”分组，保证输出顺序
- * 5. 若原始数据含顶层 bbox，则按实际输出的要素重算（过滤点位、坐标转换后范围会变化）
- * 6. 修正 crs（GCJ-02 / EPSG:4326）与 metadata（坐标系、要素数量）
+ * 5. 首个输出的 feature 的 properties 按 KEEP_PROPERTIES 补齐（有原值取原值，缺失填 EMPTY_PROPERTY_VALUE）
+ * 6. 若原始数据含顶层 bbox，则按实际输出的要素重算（过滤点位、坐标转换后范围会变化）
+ * 7. 修正 crs（GCJ-02 / EPSG:4326）与 metadata（坐标系、要素数量）
  * @param {string} inputFile  输入 GeoJSON 文件路径
  * @param {string} outputFile 输出文件路径（流式处理必须指定）
  * @param {object} options    可选配置
@@ -634,8 +698,8 @@ async function processGeoJSONStream(inputFile, outputFile, options = { pretty: t
         let headPart;
         if (pretty) {
             headPart = hasMeta
-                ? JSON.stringify(topLevel, null, 2).slice(0, -1) + ',\n  "features": [\n'
-                : '{\n  "features": [\n';
+                ? stringifyPretty(topLevel).slice(0, -1) + ',\n  "features":[\n'
+                : '{\n  "features":[\n';
         } else {
             headPart = hasMeta
                 ? JSON.stringify(topLevel).slice(0, -1) + ',"features":['
@@ -652,8 +716,15 @@ async function processGeoJSONStream(inputFile, outputFile, options = { pretty: t
             for await (const line of rl) {
                 if (!line.trim()) continue;
                 const feature = JSON.parse(line);
+                if (first) {
+                    // 首个输出的 feature：按 KEEP_PROPERTIES 补齐字段（有原值则保留）
+                    if (!feature.properties || typeof feature.properties !== 'object') {
+                        feature.properties = {};
+                    }
+                    fillKeepProperties(feature.properties);
+                }
                 if (pretty) {
-                    const featStr = JSON.stringify(feature, null, 2)
+                    const featStr = stringifyPretty(feature)
                         .split('\n')
                         .map((l) => '    ' + l)
                         .join('\n');
