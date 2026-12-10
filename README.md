@@ -8,7 +8,7 @@
 
 1. **按需过滤要素** —— `properties.feature_type` 命中 `EXCLUDE_FEATURE_TYPES`（默认 `lane_centerline`）的 feature **默认移除**；`geometry.type` 为 `Point` 的 feature **默认保留**，需要移除时加 `--remove-points`（模块调用传 `removePoints: true`）
 2. **精简 properties** —— 每个 feature 的 `properties` **只保留 `KEEP_PROPERTIES` 中的字段**（当前为 `['boundary_type']`），其余全部丢弃；feature 级 `id` 的删除**仅在流式模式生效**，内存模式保留 `id`
-3. **坐标转换** —— WGS-84 → GCJ-02（火星坐标系，高德/腾讯地图使用），可通过 `--wgs84` 关闭
+3. **坐标转换与降维** —— WGS-84 → GCJ-02（火星坐标系，高德/腾讯地图使用），可通过 `--wgs84` 关闭；同时去除 z 坐标，只保留 x、y
 4. **按几何类型排序** —— 面（Polygon/MultiPolygon）→ 线（LineString/MultiLineString）→ 其他，保证面渲染在底层
 5. **首个 feature 的 properties 按 `KEEP_PROPERTIES` 补齐** —— 已有字段取原值，缺失（无该字段、值为 `undefined` 或 `null`）填 `''`（见 `EMPTY_PROPERTY_VALUE`），其余 feature 不受影响；两种方式结果一致
 6. **保留并重算顶层 bbox** —— 原始数据含 `bbox` 时按实际输出的要素重算（过滤点位、坐标转换后范围会变化）；原始数据没有 `bbox` 则输出也不新增
@@ -128,6 +128,7 @@ await processGeoJSON('input.geojson', 'output.geojson', {
 
 - **数据不可逆**：`properties` 只保留 `KEEP_PROPERTIES` 中的字段，其余丢弃；`id` 在流式模式下被删除；首个 feature 会被补入空字段（`EMPTY_PROPERTY_VALUE`，固定为 `''`）。请保留原始文件。
 - **feature_type 排除清单**：在 `EXCLUDE_FEATURE_TYPES` 常量中维护（默认 `['lane_centerline']`），命中的 feature 会被移除，`metadata.feature_count` 与 `bbox` 均按移除后的实际要素统计。
+- **只输出 x、y**：所有坐标点统一为 `[x, y]`，`--wgs84` 模式同样去 z；顶层 `bbox` 也按 2D 统计（4 个元素）。
 - **不要重复转换**：对已转 GCJ-02 的文件再次运行默认模式会造成二次偏移，请加 `--wgs84`。
 - **WMS 无法表达 GCJ-02**：GeoServer 只认 EPSG 标准坐标系。声明 `EPSG:4326` 的 GCJ-02 数据叠加到**高德底图**时正好对齐；若叠加到 WGS-84 / 天地图 / OSM 底图会出现几百米偏移，此时应另出一份 `--wgs84` 数据。
 - **境外坐标不偏移**：`outOfChina()` 判定在中国境外的坐标不做 GCJ-02 转换。

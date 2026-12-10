@@ -337,10 +337,36 @@ function convertGeometryToGcj02(geometry) {
 }
 
 /**
+ * 递归去除坐标中的 z 值，只保留 [x, y]
+ * @param {Array} coords 坐标数组
+ * @returns {Array} 去 z 后的坐标数组
+ */
+function stripZFromCoords(coords) {
+    if (!Array.isArray(coords) || coords.length === 0) return coords;
+    if (typeof coords[0] === 'number' && typeof coords[1] === 'number') {
+        return coords.length > 2 ? [coords[0], coords[1]] : coords;
+    }
+    return coords.map(stripZFromCoords);
+}
+
+/** 去除 geometry 中的所有 z 坐标（支持 GeometryCollection） */
+function stripZFromGeometry(geometry) {
+    if (!geometry) return geometry;
+    if (geometry.type === 'GeometryCollection' && Array.isArray(geometry.geometries)) {
+        geometry.geometries = geometry.geometries.map(stripZFromGeometry);
+        return geometry;
+    }
+    if (Array.isArray(geometry.coordinates)) {
+        geometry.coordinates = stripZFromCoords(geometry.coordinates);
+    }
+    return geometry;
+}
+
+/**
  * 处理 GeoJSON：
  * 1. 按 needs 过滤 feature：geometry.type 为 Point（默认不过滤，需 options.removePoints 传 true）；properties.feature_type 命中 EXCLUDE_FEATURE_TYPES（默认 lane_centerline）
  * 2. properties 仅保留 boundary_color、boundary_type、feature_type 字段，其余丢弃
- * 3. 坐标转换 WGS-84 -> GCJ-02（可用于高德地图，可通过 options.toGCJ02 关闭）
+ * 3. 坐标转换 WGS-84 -> GCJ-02（可通过 options.toGCJ02 关闭），并去除 z 坐标只保留 x、y
  * 4. 按几何类型排序（面→线→点）
  * 5. 首个 feature 的 properties 按 KEEP_PROPERTIES 补齐（有原值取原值，缺失填 EMPTY_PROPERTY_VALUE）
  * 6. 若原始数据含顶层 bbox，则按实际输出的要素重算（过滤点位、坐标转换后范围会变化）
@@ -389,9 +415,10 @@ async function processGeoJSON(inputFile, outputFile, options = { pretty: true, r
             for (const feature of geoJson.features) {
                 feature.properties = pickKeepProperties(feature.properties);
             }
-            // 4. 坐标转换 WGS-84 -> GCJ-02
-            if (toGCJ02) {
-                for (const feature of geoJson.features) {
+            // 4. 去除 z 坐标，按需做 WGS-84 -> GCJ-02 转换
+            for (const feature of geoJson.features) {
+                stripZFromGeometry(feature.geometry);
+                if (toGCJ02) {
                     convertGeometryToGcj02(feature.geometry);
                 }
             }
@@ -407,6 +434,7 @@ async function processGeoJSON(inputFile, outputFile, options = { pretty: true, r
             }
             geoJson.properties = pickKeepProperties(geoJson.properties);
             delete geoJson.id;
+            stripZFromGeometry(geoJson.geometry);
             if (toGCJ02) {
                 convertGeometryToGcj02(geoJson.geometry);
             }
@@ -597,7 +625,7 @@ class FeatureCollectionScanner {
  * 流式处理 GeoJSON（适合大文件，内存占用恒定）：
  * 1. 逐块解析，逐 feature 处理，不把整个文件读进内存
  * 2. properties 仅保留 boundary_color、boundary_type、feature_type，删除 feature 级 id；过滤 feature_type 命中 EXCLUDE_FEATURE_TYPES 的 feature（默认 lane_centerline），Point 默认不过滤
- * 3. 坐标转换 WGS-84 -> GCJ-02（可用于高德地图，可通过 options.toGCJ02 关闭）
+ * 3. 坐标转换 WGS-84 -> GCJ-02（可通过 options.toGCJ02 关闭），并去除 z 坐标只保留 x、y
  * 4. 借助临时桶文件按“面→线→其他”分组，保证输出顺序
  * 5. 首个输出的 feature 的 properties 按 KEEP_PROPERTIES 补齐（有原值取原值，缺失填 EMPTY_PROPERTY_VALUE）
  * 6. 若原始数据含顶层 bbox，则按实际输出的要素重算（过滤点位、坐标转换后范围会变化）
@@ -655,6 +683,7 @@ async function processGeoJSONStream(inputFile, outputFile, options = { pretty: t
                     continue;
                 }
                 feature.properties = pickKeepProperties(feature.properties);
+                stripZFromGeometry(feature.geometry); // 输出仅保留 x、y 坐标
                 if (options.toGCJ02 !== false) {
                     convertGeometryToGcj02(feature.geometry);
                 }
